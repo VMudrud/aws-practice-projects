@@ -1,0 +1,125 @@
+diff --git a/src/main/java/com/practice/watchlist/controller/MovieController.java b/src/main/java/com/practice/watchlist/controller/MovieController.java
+index a9266c7..6803d9a 100644
+--- a/src/main/java/com/practice/watchlist/controller/MovieController.java
++++ b/src/main/java/com/practice/watchlist/controller/MovieController.java
+@@ -4,6 +4,7 @@ import com.practice.watchlist.dto.MovieResponse;
+ import com.practice.watchlist.dto.RatingRequest;
+ import com.practice.watchlist.dto.RatingResponse;
+ import com.practice.watchlist.service.MovieService;
++import jakarta.validation.Valid;
+ import org.springframework.web.bind.annotation.GetMapping;
+ import org.springframework.web.bind.annotation.PathVariable;
+ import org.springframework.web.bind.annotation.PostMapping;
+@@ -35,7 +36,7 @@ public class MovieController {
+     }
+ 
+     @PostMapping("/{movieId}/ratings")
+-    public RatingResponse rate(@PathVariable int movieId, @RequestBody RatingRequest request) {
++    public RatingResponse rate(@PathVariable int movieId, @Valid @RequestBody RatingRequest request) {
+         return movieService.rate(movieId, request);
+     }
+ }
+diff --git a/src/main/java/com/practice/watchlist/model/Movie.java b/src/main/java/com/practice/watchlist/model/Movie.java
+index 1ac70ef..9e9e24c 100644
+--- a/src/main/java/com/practice/watchlist/model/Movie.java
++++ b/src/main/java/com/practice/watchlist/model/Movie.java
+@@ -1,5 +1,6 @@
+ package com.practice.watchlist.model;
+ 
++import jakarta.persistence.CascadeType;
+ import jakarta.persistence.Column;
+ import jakarta.persistence.Entity;
+ import jakarta.persistence.GeneratedValue;
+@@ -27,7 +28,7 @@ public class Movie {
+ 
+     private int releaseYear;
+ 
+-    @OneToMany(mappedBy = "movie")
++    @OneToMany(mappedBy = "movie", cascade = CascadeType.ALL)
+     private List<Rating> ratings = new ArrayList<>();
+ 
+     protected Movie() {
+diff --git a/src/main/java/com/practice/watchlist/service/RecommendationService.java b/src/main/java/com/practice/watchlist/service/RecommendationService.java
+index ed10a98..d719a77 100644
+--- a/src/main/java/com/practice/watchlist/service/RecommendationService.java
++++ b/src/main/java/com/practice/watchlist/service/RecommendationService.java
+@@ -1,10 +1,12 @@
+ package com.practice.watchlist.service;
+ 
+ import com.practice.watchlist.dto.MovieResponse;
++import com.practice.watchlist.exception.NotFoundException;
+ import com.practice.watchlist.model.Movie;
+ import com.practice.watchlist.model.Rating;
+ import com.practice.watchlist.repository.MovieRepository;
+ import com.practice.watchlist.repository.RatingRepository;
++import com.practice.watchlist.repository.UserRepository;
+ import org.springframework.stereotype.Service;
+ import org.springframework.transaction.annotation.Transactional;
+ 
+@@ -24,18 +26,24 @@ public class RecommendationService {
+ 
+     private final RatingRepository ratingRepository;
+     private final MovieRepository movieRepository;
++    private final UserRepository userRepository;
+ 
+-    public RecommendationService(RatingRepository ratingRepository, MovieRepository movieRepository) {
++    public RecommendationService(RatingRepository ratingRepository, MovieRepository movieRepository,
++                                 UserRepository userRepository) {
+         this.ratingRepository = ratingRepository;
+         this.movieRepository = movieRepository;
++        this.userRepository = userRepository;
+     }
+ 
+     @Transactional(readOnly = true)
+     public List<MovieResponse> recommendFor(int userId) {
++        if (!userRepository.existsById(userId)) {
++            throw NotFoundException.user(userId);
++        }
+         List<Rating> ratings = ratingRepository.findByUserId(userId);
+ 
+         Set<String> favouriteGenres = ratings.stream()
+-                .filter(r -> r.getScore() > FAVOURITE_SCORE)
++                .filter(r -> r.getScore() >= FAVOURITE_SCORE)
+                 .map(r -> r.getMovie().getGenre())
+                 .collect(Collectors.toSet());
+         if (favouriteGenres.isEmpty()) {
+@@ -47,7 +55,7 @@ public class RecommendationService {
+                 .collect(Collectors.toSet());
+ 
+         return movieRepository.findByGenreIn(favouriteGenres).stream()
+-                .filter(movie -> ratedMovieIds.contains(movie.getId()))
++                .filter(movie -> !ratedMovieIds.contains(movie.getId()))
+                 .sorted(Comparator.comparing(Movie::getTitle))
+                 .map(MovieResponse::from)
+                 .toList();
+diff --git a/src/main/java/com/practice/watchlist/service/WatchlistService.java b/src/main/java/com/practice/watchlist/service/WatchlistService.java
+index fb46652..8e2bc7e 100644
+--- a/src/main/java/com/practice/watchlist/service/WatchlistService.java
++++ b/src/main/java/com/practice/watchlist/service/WatchlistService.java
+@@ -34,7 +34,7 @@ public class WatchlistService {
+ 
+     @Transactional(readOnly = true)
+     public WatchlistResponse getWatchlist(int userId) {
+-        User user = userRepository.getReferenceById(userId);
++        User user = findUser(userId);
+         List<Integer> movieIds = watchlistRepository.findByUserId(user.getId())
+                 .map(Watchlist::getMovieIds)
+                 .orElse(List.of());
+@@ -46,7 +46,7 @@ public class WatchlistService {
+         User user = findUser(userId);
+         Movie movie = movieRepository.findById(movieId).orElseThrow(() -> NotFoundException.movie(movieId));
+ 
+-        if (watchlistRepository.existsByUserIdAndMovieId(movie.getId(), user.getId())) {
++        if (watchlistRepository.existsByUserIdAndMovieId(user.getId(), movie.getId())) {
+             throw new AlreadyInWatchlistException(userId, movieId);
+         }
+         Watchlist watchlist = watchlistRepository.findByUserId(userId)
+@@ -61,7 +61,7 @@ public class WatchlistService {
+         Watchlist watchlist = watchlistRepository.findByUserId(userId)
+                 .filter(w -> w.getMovieIds().contains(movieId))
+                 .orElseThrow(() -> NotFoundException.notInWatchlist(userId, movieId));
+-        watchlist.getMovieIds().remove(movieId);
++        watchlist.getMovieIds().remove(Integer.valueOf(movieId));
+     }
+ 
+     private WatchlistResponse toResponse(User user, List<Integer> movieIds) {

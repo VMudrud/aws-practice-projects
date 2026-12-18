@@ -1,0 +1,76 @@
+diff --git a/src/main/java/com/practice/loanwallet/dto/CreateLoanRequest.java b/src/main/java/com/practice/loanwallet/dto/CreateLoanRequest.java
+index 4231f79..e70210e 100644
+--- a/src/main/java/com/practice/loanwallet/dto/CreateLoanRequest.java
++++ b/src/main/java/com/practice/loanwallet/dto/CreateLoanRequest.java
+@@ -15,7 +15,7 @@ public record CreateLoanRequest(
+         @DecimalMin("10.00")
+         @DecimalMax("10000.00")
+         @Digits(integer = 5, fraction = 2)
+-        BigDecimal principal,
++        BigDecimal amount,
+ 
+         @NotNull
+         @DecimalMin("0.00")
+diff --git a/src/main/java/com/practice/loanwallet/service/InterestCalculator.java b/src/main/java/com/practice/loanwallet/service/InterestCalculator.java
+index 5fcd61e..4ec6eff 100644
+--- a/src/main/java/com/practice/loanwallet/service/InterestCalculator.java
++++ b/src/main/java/com/practice/loanwallet/service/InterestCalculator.java
+@@ -15,7 +15,7 @@ public class InterestCalculator {
+     private static final int MONEY_SCALE = 2;
+ 
+     public BigDecimal interest(BigDecimal principal, BigDecimal ratePercent) {
+-        return principal.multiply(ratePercent).divide(ONE_HUNDRED, MONEY_SCALE, RoundingMode.HALF_UP);
++        return principal.multiply(ratePercent).divide(ONE_HUNDRED, MONEY_SCALE, RoundingMode.HALF_EVEN);
+     }
+ 
+     public BigDecimal totalDue(BigDecimal principal, BigDecimal ratePercent) {
+diff --git a/src/main/java/com/practice/loanwallet/service/LoanService.java b/src/main/java/com/practice/loanwallet/service/LoanService.java
+index c0bbf41..e302ceb 100644
+--- a/src/main/java/com/practice/loanwallet/service/LoanService.java
++++ b/src/main/java/com/practice/loanwallet/service/LoanService.java
+@@ -38,8 +38,8 @@ public class LoanService {
+     @Transactional
+     public LoanResponse createLoan(CreateLoanRequest request) {
+         User borrower = userService.requireUser(request.borrowerId());
+-        BigDecimal totalDue = interestCalculator.totalDue(request.principal(), request.interestRatePercent());
+-        Loan loan = new Loan(borrower.getId(), request.principal(), request.interestRatePercent(), totalDue);
++        BigDecimal totalDue = interestCalculator.totalDue(request.amount(), request.interestRatePercent());
++        Loan loan = new Loan(borrower.getId(), request.amount(), request.interestRatePercent(), totalDue);
+         return LoanResponse.from(loanRepository.save(loan));
+     }
+ 
+@@ -52,7 +52,7 @@ public class LoanService {
+     @Transactional(readOnly = true)
+     public List<LoanResponse> loansOfUser(Long userId) {
+         userService.requireUser(userId);
+-        return loanRepository.findByLenderIdOrderByIdAsc(userId).stream()
++        return loanRepository.findByBorrowerIdOrderByIdAsc(userId).stream()
+                 .map(LoanResponse::from)
+                 .toList();
+     }
+@@ -66,12 +66,16 @@ public class LoanService {
+                 .toList();
+     }
+ 
++    @Transactional
+     public LoanResponse fund(Long loanId, FundLoanRequest request) {
+         Loan loan = requireLoan(loanId);
+         User lender = userService.requireUser(request.lenderId());
+         if (lender.getId().equals(loan.getBorrowerId())) {
+             throw new BusinessRuleException("SELF_FUNDING", "Borrowers cannot fund their own loan");
+         }
++        if (loan.getStatus() != LoanStatus.REQUESTED) {
++            throw new InvalidLoanStateException("LOAN_NOT_FUNDABLE", "Loan " + loanId + " is not open for funding");
++        }
+         return LoanResponse.from(fundLoan(loan, lender));
+     }
+ 
+@@ -83,7 +87,7 @@ public class LoanService {
+         loan.markFunded(lender.getId());
+         User borrower = userService.requireUser(loan.getBorrowerId());
+ 
+-        if (borrower.getBalance().compareTo(loan.getPrincipal()) < 0) {
++        if (lender.getBalance().compareTo(loan.getPrincipal()) < 0) {
+             throw new InsufficientBalanceException(lender.getId());
+         }
+         walletService.debit(lender, loan.getPrincipal());

@@ -1,0 +1,95 @@
+diff --git a/src/main/java/com/practice/issuetracker/exception/GlobalExceptionHandler.java b/src/main/java/com/practice/issuetracker/exception/GlobalExceptionHandler.java
+index e3422ac..3480180 100644
+--- a/src/main/java/com/practice/issuetracker/exception/GlobalExceptionHandler.java
++++ b/src/main/java/com/practice/issuetracker/exception/GlobalExceptionHandler.java
+@@ -18,8 +18,13 @@ public class GlobalExceptionHandler {
+ 
+     private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
+ 
+-    @ExceptionHandler({UnauthenticatedException.class, ForbiddenException.class})
+-    public ResponseEntity<ErrorResponse> handleAccessDenied(RuntimeException ex) {
++    @ExceptionHandler(UnauthenticatedException.class)
++    public ResponseEntity<ErrorResponse> handleUnauthenticated(UnauthenticatedException ex) {
++        return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(new ErrorResponse("UNAUTHENTICATED", ex.getMessage()));
++    }
++
++    @ExceptionHandler(ForbiddenException.class)
++    public ResponseEntity<ErrorResponse> handleForbidden(ForbiddenException ex) {
+         return ResponseEntity.status(HttpStatus.FORBIDDEN).body(new ErrorResponse("FORBIDDEN", ex.getMessage()));
+     }
+ 
+diff --git a/src/main/java/com/practice/issuetracker/service/CommentService.java b/src/main/java/com/practice/issuetracker/service/CommentService.java
+index 9965928..6c1c1ec 100644
+--- a/src/main/java/com/practice/issuetracker/service/CommentService.java
++++ b/src/main/java/com/practice/issuetracker/service/CommentService.java
+@@ -9,7 +9,6 @@ import com.practice.issuetracker.model.Comment;
+ import com.practice.issuetracker.model.Issue;
+ import com.practice.issuetracker.model.User;
+ import com.practice.issuetracker.repository.CommentRepository;
+-import org.springframework.beans.BeanUtils;
+ import org.springframework.data.domain.Page;
+ import org.springframework.data.domain.PageRequest;
+ import org.springframework.data.domain.Sort;
+@@ -17,6 +16,7 @@ import org.springframework.stereotype.Service;
+ import org.springframework.transaction.annotation.Transactional;
+ 
+ import java.time.Instant;
++import java.util.Objects;
+ 
+ @Service
+ public class CommentService {
+@@ -33,7 +33,7 @@ public class CommentService {
+     public CommentPageResponse listComments(Long issueId, int page, int size) {
+         issueService.findIssue(issueId);
+         Page<Comment> result = commentRepository.findByIssueId(issueId,
+-                PageRequest.of(page, size, Sort.by(Sort.Direction.DESC, "createdAt")));
++                PageRequest.of(page - 1, size, Sort.by(Sort.Direction.ASC, "createdAt")));
+         return new CommentPageResponse(
+                 result.getContent().stream().map(CommentResponse::from).toList(),
+                 page,
+@@ -49,6 +49,7 @@ public class CommentService {
+         Comment comment = request.toEntity();
+         comment.setAuthorId(author.getId());
+         comment.setCreatedAt(Instant.now());
++        comment.setIssue(issue);
+         issue.getComments().add(comment);
+ 
+         return CommentResponse.from(commentRepository.save(comment));
+@@ -57,17 +58,18 @@ public class CommentService {
+     @Transactional
+     public CommentResponse editComment(Long commentId, CommentRequest request, User currentUser) {
+         Comment comment = findComment(commentId);
+-        if (comment.getAuthorId() != currentUser.getId() && !currentUser.isAdmin()) {
++        if (!Objects.equals(comment.getAuthorId(), currentUser.getId()) && !currentUser.isAdmin()) {
+             throw new ForbiddenException("Only the author or an admin can edit this comment");
+         }
+-        BeanUtils.copyProperties(request.toEntity(), comment, "id", "issue");
++        comment.setBody(request.body().trim());
++        comment.setEditedAt(Instant.now());
+         return CommentResponse.from(comment);
+     }
+ 
+     @Transactional
+     public void deleteComment(Long commentId, User currentUser) {
+         Comment comment = findComment(commentId);
+-        boolean isAuthor = comment.getAuthorId() == currentUser.getId();
++        boolean isAuthor = Objects.equals(comment.getAuthorId(), currentUser.getId());
+         if (!isAuthor && !currentUser.isAdmin()) {
+             throw new ForbiddenException("Only the author or an admin can delete this comment");
+         }
+diff --git a/src/main/java/com/practice/issuetracker/service/IssueService.java b/src/main/java/com/practice/issuetracker/service/IssueService.java
+index dd5069b..a5a0561 100644
+--- a/src/main/java/com/practice/issuetracker/service/IssueService.java
++++ b/src/main/java/com/practice/issuetracker/service/IssueService.java
+@@ -46,8 +46,9 @@ public class IssueService {
+         Issue issue = findIssue(id);
+         IssueStatus current = issue.getStatus();
+ 
+-        boolean forward = target.ordinal() >= current.ordinal();
+-        if (!forward && !currentUser.isAdmin()) {
++        boolean allowed = target != current
++                && (currentUser.isAdmin() || current.next().filter(target::equals).isPresent());
++        if (!allowed) {
+             throw new InvalidTransitionException(current, target);
+         }
+         issue.setStatus(target);
